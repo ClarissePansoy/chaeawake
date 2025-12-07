@@ -1,7 +1,7 @@
 // Meeting Main Entry Point
 // Coordinates all meeting modules
 
-import { startLiveTranscription, stopLiveTranscription } from './transcription.js';
+import { startLiveTranscription, stopLiveTranscription, preWarmSpeechAPI, isSpeechAPISupported } from './transcription.js';
 import {
     initAudioMixer,
     connectLocalToMixer,
@@ -71,6 +71,16 @@ async function getAudioDevices() {
 }
 
 getAudioDevices();
+
+// Pre-warm Speech API as soon as page loads (reduces transcription startup delay)
+if (isSpeechAPISupported()) {
+    console.log('Pre-warming Speech API in lobby...');
+    preWarmSpeechAPI().then(success => {
+        if (success) {
+            console.log('Speech API ready for fast transcription');
+        }
+    });
+}
 
 // Initialize meeting
 async function initializeMeeting() {
@@ -209,8 +219,10 @@ async function joinRoom(id) {
         // Join via socket
         socket.emit('join-room', id, socket.id, displayName);
 
-        // Start transcription
-        startLiveTranscription(roomId, userRole, appendTranscript, socket);
+        // Start transcription with status callback
+        startLiveTranscription(roomId, userRole, appendTranscript, socket, (status) => {
+            updateTranscriptionStatus(status);
+        });
 
         // Setup controls
         setupControls(localStream, handleLeave);
@@ -336,6 +348,10 @@ function appendTranscript(role, text) {
     const container = document.getElementById(boxId);
 
     if (container) {
+        // Remove any status indicators first
+        const statusIndicator = container.querySelector('.transcription-status');
+        if (statusIndicator) statusIndicator.remove();
+
         const line = document.createElement('div');
         line.className = 'transcript-line';
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -344,6 +360,58 @@ function appendTranscript(role, text) {
         container.appendChild(line);
         container.scrollTop = container.scrollHeight;
     }
+}
+
+// Transcription status indicator
+function updateTranscriptionStatus(status) {
+    const containers = [
+        document.getElementById('instructor-transcript'),
+        document.getElementById('student-transcript')
+    ];
+
+    containers.forEach(container => {
+        if (!container) return;
+
+        // Remove existing status indicator
+        let statusEl = container.querySelector('.transcription-status');
+
+        if (status === 'active') {
+            // Remove indicator when active
+            if (statusEl) statusEl.remove();
+            return;
+        }
+
+        // Create indicator if it doesn't exist
+        if (!statusEl) {
+            statusEl = document.createElement('div');
+            statusEl.className = 'transcription-status';
+            container.prepend(statusEl);
+        }
+
+        // Update based on status
+        switch (status) {
+            case 'loading':
+                statusEl.innerHTML = '<span class="loading-spinner"></span> Starting transcription...';
+                statusEl.style.color = '#06B6D4';
+                break;
+            case 'retrying':
+                statusEl.innerHTML = '<span class="loading-spinner"></span> Reconnecting...';
+                statusEl.style.color = '#F59E0B';
+                break;
+            case 'error':
+                statusEl.innerHTML = '⚠️ Transcription error - retrying...';
+                statusEl.style.color = '#EF4444';
+                break;
+            case 'permission-denied':
+                statusEl.innerHTML = '🎤 Microphone permission required';
+                statusEl.style.color = '#EF4444';
+                break;
+            case 'unsupported':
+                statusEl.innerHTML = '⚠️ Speech recognition not supported';
+                statusEl.style.color = '#9CA3AF';
+                break;
+        }
+    });
 }
 
 // Event listeners
